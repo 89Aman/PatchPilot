@@ -215,11 +215,23 @@ async def finalize_failure(job, state):
         log.exception("Could not finalize failed job %s", job.id)
 
 
-async def worker():
+IDLE_POLL_SECONDS = 2
+
+
+async def worker(wakeup: asyncio.Event):
     while True:
+        # Clear before querying: enqueue can signal during the query, including
+        # after the database snapshot has already excluded the new job.
+        wakeup.clear()
         try:
             worked = await process_one()
         except Exception:
             log.exception("Queue poll failed")
             worked = False
-        await asyncio.sleep(0 if worked else 2)
+        if worked:
+            await asyncio.sleep(0)
+        else:
+            try:
+                await asyncio.wait_for(wakeup.wait(), timeout=IDLE_POLL_SECONDS)
+            except TimeoutError:
+                pass  # Poll for retries, expired leases, and other instances' jobs.

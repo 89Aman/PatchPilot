@@ -10,7 +10,6 @@ from contextlib import suppress
 from app.jobs import enqueue, worker, current_job, remembered
 from typing import Any
 from fastapi import (
-    BackgroundTasks,
     Cookie,
     Depends,
     FastAPI,
@@ -96,13 +95,15 @@ async def lifespan(app: FastAPI):
     logger.info("Initializing PatchPilot database schema...")
     await init_db()
     logger.info("PatchPilot database initialized.")
-    task = asyncio.create_task(worker())
+    wakeup = app.state.review_worker_wakeup = asyncio.Event()
+    task = asyncio.create_task(worker(wakeup))
     try:
         yield
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        del app.state.review_worker_wakeup
 
 
 app = FastAPI(
@@ -1311,6 +1312,8 @@ async def handle_pr_event(payload: dict[str, Any]) -> None:
                         "line": sf.line_number,
                         "severity": "bug",
                         "title": f"Secret Leak Detected: {sf.secret_type}",
+                                "source": "scanner",
+                                "confidence": sf.severity,
                         "explanation": remediation_msg,
                         "comment": remediation_msg,
                     })
@@ -1538,6 +1541,8 @@ async def handle_comment_event(event_type: str, payload: dict[str, Any]) -> None
                                 "line": sf.line_number,
                                 "severity": "bug",
                                 "title": f"Secret Leak Detected: {sf.secret_type}",
+                                "source": "scanner",
+                                "confidence": sf.severity,
                                 "explanation": remediation_msg,
                                 "comment": remediation_msg,
                             })
@@ -1664,10 +1669,16 @@ async def handle_comment_event(event_type: str, payload: dict[str, Any]) -> None
 # GitHub Webhook Endpoint
 # -----------------------------------------------------------------------------
 
+async def _queue_webhook(request: Request, event: str, payload: dict) -> None:
+    await enqueue(event, payload, request.headers.get("X-GitHub-Delivery", ""))
+    wakeup = getattr(request.app.state, "review_worker_wakeup", None)
+    if wakeup is not None:
+        wakeup.set()
+
+
 @app.post("/webhooks/github", tags=["Webhook"])
 async def github_webhook(
     request: Request,
-    background_tasks: BackgroundTasks,
     x_github_event: str = Header(default="", alias="X-GitHub-Event"),
     x_hub_signature_256: str | None = Header(default=None, alias="X-Hub-Signature-256"),
 ):
@@ -1685,7 +1696,7 @@ async def github_webhook(
     # 1. Pull Request Events
     if x_github_event == "pull_request" and action in ("opened", "synchronize", "reopened"):
         if not payload.get("pull_request", {}).get("draft", False):
-            await enqueue(x_github_event, payload, request.headers.get("X-GitHub-Delivery", ""))
+            await _queue_webhook(request, x_github_event, payload)
             return {"status": "queued_pr_review"}
         return {"status": "ignored_draft"}
 
@@ -1695,7 +1706,7 @@ async def github_webhook(
         if sender_type != "bot":
             body_text = payload.get("comment", {}).get("body", "")
             if COMMAND_RE.search(body_text):
-                await enqueue(x_github_event, payload, request.headers.get("X-GitHub-Delivery", ""))
+                await _queue_webhook(request, x_github_event, payload)
                 return {"status": "queued_comment_reply"}
 
         return {"status": "ignored_comment"}

@@ -1,7 +1,10 @@
 # Review worker operations
 
 Webhook requests persist encrypted payloads in `review_jobs` before acknowledgement.
-Each API instance runs a polling worker. Claims use a conditional SQL update and a
+Each API instance runs a lifespan-managed worker. After a webhook enqueue
+commits, it signals the local worker immediately. A two-second fallback poll
+picks up retries, expired leases, and jobs queued by other instances. Claims use
+a conditional SQL update and a
 10-minute lease; an 8-minute execution deadline bounds each attempt. Jobs retry at
 most three times with exponential delay. A crashed worker's lease is reclaimed.
 Terminal jobs erase their payload and retain metadata for deduplication.
@@ -19,7 +22,7 @@ original expiry during upgrade.
 Cloud Run allocates CPU outside requests while instances are active via
 `--no-cpu-throttling`. Cloud Build defaults `_MIN_INSTANCES` to `1` because a SQL
 poller cannot wake a service that has scaled to zero. Webhooks return immediately
-after the enqueue transaction commits; the lifespan-managed worker drains jobs.
+after the enqueue transaction commits; they do not spawn separate review tasks.
 This incurs idle instance charges. Setting `_MIN_INSTANCES=0` is only appropriate
 with a separately provisioned durable wake-up mechanism or continuously running
 worker; otherwise pending retries can stall until another request starts an instance.

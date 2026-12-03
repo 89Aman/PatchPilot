@@ -240,6 +240,51 @@ async def test_webhook_acknowledges_only_persisted_jobs(queue, monkeypatch):
         assert job.payload and "owner/repo" not in job.payload
 
 
+@pytest.mark.parametrize("event", ["pull_request", "issue_comment"])
+async def test_webhook_wakes_lifespan_worker_without_waiting_for_poll(event, queue, monkeypatch):
+    monkeypatch.setattr(main, "init_db", AsyncMock())
+    monkeypatch.setattr(main, "verify_webhook_signature", lambda *args: True)
+    monkeypatch.setattr(jobs, "IDLE_POLL_SECONDS", 60)
+    empty = asyncio.Event()
+    finish_empty_poll = asyncio.Event()
+    finished = asyncio.Event()
+    real_process_one = jobs.process_one
+
+    async def observed_process_one():
+        worked = await real_process_one()
+        if not worked and not empty.is_set():
+            empty.set()
+            await finish_empty_poll.wait()
+        if worked:
+            finished.set()
+        return worked
+
+    monkeypatch.setattr(jobs, "process_one", observed_process_one)
+    handler = AsyncMock()
+    data = payload()
+    if event == "pull_request":
+        data["action"] = "opened"
+        monkeypatch.setattr(main, "handle_pr_event", handler)
+        expected = "queued_pr_review"
+    else:
+        data.update(action="created", comment={"id": 1, "body": "@PatchPilot review", "author_association": "OWNER"})
+        monkeypatch.setattr(main, "handle_comment_event", handler)
+        expected = "queued_comment_reply"
+
+    async with main.lifespan(main.app):
+        await asyncio.wait_for(empty.wait(), timeout=2)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            response = await client.post("/webhooks/github", json=data, headers={"X-GitHub-Event": event})
+        assert response.status_code == 200
+        assert response.json() == {"status": expected}
+        handler.assert_not_awaited()  # Only the managed worker dispatches the job.
+        finish_empty_poll.set()
+        await asyncio.wait_for(finished.wait(), timeout=2)
+
+    handler.assert_awaited_once()
+    assert not hasattr(main.app.state, "review_worker_wakeup")
+
+
 async def test_concurrent_budget_reservations_enforce_global_cap(tmp_path, monkeypatch):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'budget.db'}")
     monkeypatch.setattr(jobs, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
