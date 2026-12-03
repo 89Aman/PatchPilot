@@ -7,10 +7,9 @@ import os
 import re
 import secrets
 from contextlib import suppress
-from app.jobs import enqueue, process_one, worker, current_job, remembered
+from app.jobs import enqueue, worker, current_job, remembered
 from typing import Any
 from fastapi import (
-    BackgroundTasks,
     Cookie,
     Depends,
     FastAPI,
@@ -96,13 +95,15 @@ async def lifespan(app: FastAPI):
     logger.info("Initializing PatchPilot database schema...")
     await init_db()
     logger.info("PatchPilot database initialized.")
-    task = asyncio.create_task(worker())
+    wakeup = app.state.review_worker_wakeup = asyncio.Event()
+    task = asyncio.create_task(worker(wakeup))
     try:
         yield
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        del app.state.review_worker_wakeup
 
 
 app = FastAPI(
@@ -1131,15 +1132,6 @@ async def _get_owner_config(owner: str) -> VaultConfig | None:
             if _vault_has_usable_key(row):
                 return row
 
-        if cfg is None:
-            single_key_rows = (
-                await session.execute(
-                    select(VaultConfig).where(VaultConfig.encrypted_api_key != "")
-                )
-            ).scalars().all()
-            if len(single_key_rows) == 1 and _vault_has_usable_key(single_key_rows[0]):
-                return single_key_rows[0]
-
         return cfg
 
 
@@ -1358,8 +1350,6 @@ async def handle_pr_event(payload: dict[str, Any]) -> None:
             await complete_check_indicator(token, repo_full_name, check_handle, verdict="ERROR", summary_text="Review failed; queued jobs retry automatically.")
             if pending_review:
                 await update_pr_review_card(token, repo_full_name, pr_number, pending_review, "PatchPilot could not complete this review. The job will retry within its retry budget.")
-        if current_job.get() is not None:
-            raise
 
 
 async def handle_comment_event(event_type: str, payload: dict[str, Any]) -> None:
@@ -1679,10 +1669,16 @@ async def handle_comment_event(event_type: str, payload: dict[str, Any]) -> None
 # GitHub Webhook Endpoint
 # -----------------------------------------------------------------------------
 
+async def _queue_webhook(request: Request, event: str, payload: dict) -> None:
+    await enqueue(event, payload, request.headers.get("X-GitHub-Delivery", ""))
+    wakeup = getattr(request.app.state, "review_worker_wakeup", None)
+    if wakeup is not None:
+        wakeup.set()
+
+
 @app.post("/webhooks/github", tags=["Webhook"])
 async def github_webhook(
     request: Request,
-    background_tasks: BackgroundTasks,
     x_github_event: str = Header(default="", alias="X-GitHub-Event"),
     x_hub_signature_256: str | None = Header(default=None, alias="X-Hub-Signature-256"),
 ):
@@ -1700,13 +1696,7 @@ async def github_webhook(
     # 1. Pull Request Events
     if x_github_event == "pull_request" and action in ("opened", "synchronize", "reopened"):
         if not payload.get("pull_request", {}).get("draft", False):
-            await enqueue(x_github_event, payload, request.headers.get("X-GitHub-Delivery", ""))
-            if os.environ.get("TESTING") != "1":
-                task = asyncio.create_task(process_one())
-                try:
-                    await asyncio.wait_for(asyncio.shield(task), timeout=8.5)
-                except asyncio.TimeoutError:
-                    pass
+            await _queue_webhook(request, x_github_event, payload)
             return {"status": "queued_pr_review"}
         return {"status": "ignored_draft"}
 
@@ -1716,13 +1706,7 @@ async def github_webhook(
         if sender_type != "bot":
             body_text = payload.get("comment", {}).get("body", "")
             if COMMAND_RE.search(body_text):
-                await enqueue(x_github_event, payload, request.headers.get("X-GitHub-Delivery", ""))
-                if os.environ.get("TESTING") != "1":
-                    task = asyncio.create_task(process_one())
-                    try:
-                        await asyncio.wait_for(asyncio.shield(task), timeout=8.5)
-                    except asyncio.TimeoutError:
-                        pass
+                await _queue_webhook(request, x_github_event, payload)
                 return {"status": "queued_comment_reply"}
 
         return {"status": "ignored_comment"}
