@@ -26,8 +26,6 @@
 
 <p align="center">
   <a href="#why-patchpilot">Why PatchPilot</a> •
-  <a href="#quickstart">Quickstart</a> •
-  <a href="#getting-started-in-3-steps">Cloud Setup</a> •
   <a href="#how-it-works-in-your-prs">In Your PRs</a> •
   <a href="#interactive-chat-commands">PR Commands</a> •
   <a href="#supported-ai-providers">Supported Models</a> •
@@ -36,92 +34,19 @@
   <a href="#privacy--security">Security & Privacy</a>
 </p>
 
-> [!TIP]
-> **Evaluate Without Installing Locally:** Try the hosted web dashboard immediately at **[patchpilot.noventra.org.in](https://patchpilot.noventra.org.in)** to connect your GitHub repositories in under two minutes. Prefer an isolated cloud container? Click **[Open in GitHub Codespaces](https://codespaces.new/89Aman/PatchPilot)** to launch a pre-configured development sandbox with the in-memory test suite ready to run.
-
 ---
 
-## Why PatchPilot?
+## Why PatchPilot
 
-Most AI code review tools charge expensive monthly subscriptions with strict token limits and markups. **PatchPilot** changes that:
+PatchPilot automates pull request reviews on GitHub using your own LLM API keys or a local Ollama instance:
 
-- 💸 **Bring Your Own Key (BYOK)**: Use your existing API keys from Google Gemini, OpenAI, Groq, xAI, OpenRouter, or your own local Ollama instance. Pay raw inference cost—often pennies per month.
-- 🔄 **Sequential Multi-Key Failover**: Automatically failover to secondary or tertiary backup models on rate limits (`429`), quota exhaustion (`401/402/403`), or provider outages (`5xx`).
-- 👁️ **Persistent Masked Key Visibility**: Always see which keys and models are configured in your vault with secure masked previews (`gsk_9x••••••••a81b`).
-- 🎯 **Line-Accurate Feedback**: Inline comments placed directly on the exact lines of changed code, not buried in generic pull request threads.
-- ⚡ **One-Click Committable Fixes**: Review suggestions format directly as GitHub ```` ```suggestion ```` blocks. Accept code fixes with a single click.
-- 💬 **Interactive Bot in PR Comments**: Ask `@patchpilot explain` or `@patchpilot fix` directly inside any review comment thread.
-- 🛡️ **Zero-Knowledge Security Vault & Pre-LLM Secret Scanner**: Your API keys are encrypted at rest with **AES-256-GCM**, and added diff lines are scanned and redacted for leaked secrets in memory before calling any external LLM.
-
----
-
-## Quickstart
-
-Clone, configure, and launch the full **PatchPilot** stack (FastAPI + PostgreSQL 16) in a single command:
-
-```bash
-git clone https://github.com/89Aman/PatchPilot.git && cd PatchPilot && cp .env.example .env && docker compose up --build -d
-```
-
-Expected output from a healthy first run (or when running `uv run python examples/quickstart/demo_review.py`):
-
-```text
-✔ Network patchpilot_default  Created
-✔ Container contextlens-db    Healthy
-✔ Container contextlens-api   Started
-INFO:     Initializing PatchPilot database schema...
-INFO:     PatchPilot database initialized.
-INFO:     Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)
-Vault AES-256-GCM Status : Verified (92 bytes encrypted)
-PR Triage Classification : size:XS | risk:critical (Score: 95/100)
-Pre-LLM Secret Scanner   : 1 leak blocked (OpenAI API Key)
-```
-
-<details>
-<summary><strong>Manual / Source Installation (uv & In-Memory SQLite)</strong></summary>
-
-For local development or evaluation without Docker or PostgreSQL, use [uv](https://docs.astral.sh/uv/) with `TESTING=1` (in-memory SQLite mode):
-
-```bash
-# 1. Clone the repository and copy environment defaults
-git clone https://github.com/89Aman/PatchPilot.git
-cd PatchPilot
-cp .env.example .env
-
-# 2. Install Python 3.12+ dependencies via uv
-uv sync --dev
-
-# 3. Run the standalone 27-line quickstart pipeline (Vault + Secret Scan + Triage)
-uv run python examples/quickstart/demo_review.py
-
-# 4. Run the automated test suite (in-memory SQLite)
-TESTING=1 uv run pytest -v
-
-# 5. Start the FastAPI server with hot reload on http://localhost:8080
-TESTING=1 uv run uvicorn app.main:app --reload --port 8080
-```
-
-</details>
-
----
-
-## Getting Started in 3 Steps
-
-You can set up the hosted PatchPilot app on your repositories in under 2 minutes:
-
-### 1. Sign In to the Dashboard
-Visit **[patchpilot.noventra.org.in](https://patchpilot.noventra.org.in)** and click **Sign in with GitHub**.
-
-### 2. Configure Your AI Provider Vault
-- Select your preferred provider (e.g. Google Gemini, OpenAI, Groq, OpenRouter).
-- Paste your API key and choose your target model (e.g. `gemini-2.5-flash`, `gpt-4o`, `llama-3.3-70b-versatile`).
-- Click **Save Key to Vault** & test your connection with a single click.
-
-### 3. Install the GitHub App on Your Repos
-- Click **Install GitHub App** on your dashboard.
-- Choose whether to grant access to all repositories or only specific projects.
-
-🎉 **You are all set!** Whenever you open or update a Pull Request, PatchPilot will review your changes automatically.
+- **Bring Your Own Key (BYOK)**: Use keys from Google Gemini, OpenAI, Groq, xAI, OpenRouter, or a local Ollama instance and pay raw inference costs directly to your provider.
+- **Sequential Multi-Key Failover**: Automatically fall back to secondary or tertiary models on rate limits (`429`), quota exhaustion (`401/402/403`), or provider errors (`5xx`).
+- **Persistent Masked Key Visibility**: View configured keys and models in your vault with masked previews (`gsk_9x••••••••a81b`).
+- **Line-Accurate Feedback**: Inline comments placed directly on changed lines in the unified diff.
+- **One-Click Committable Fixes**: Review suggestions formatted as GitHub ```` ```suggestion ```` blocks.
+- **Interactive PR Commands**: Mention `@patchpilot explain` or `@patchpilot fix` inside any review comment thread.
+- **Encrypted Vault & Pre-LLM Secret Scanner**: API keys are encrypted at rest with **AES-256-GCM**, and added diff lines are scanned and redacted for leaked secrets in memory before calling any external LLM.
 
 ---
 
@@ -129,12 +54,10 @@ Visit **[patchpilot.noventra.org.in](https://patchpilot.noventra.org.in)** and c
 
 ```mermaid
 flowchart LR
-    Dev["Developer Opens PR"] --> Webhook["PatchPilot GitHub App"]
-    Webhook --> Scanner["Pre-LLM Secret Scanner & Triage"]
-    Scanner --> Review["AI Code Review Engine"]
-    Review --> Scorecard["Top Scorecard Summary\n(🔴 Bugs, 🟡 Risks, 🔵 Nits)"]
-    Review --> Inline["Line-by-Line Annotations"]
-    Inline --> Suggestion["One-Click Committable Fix"]
+    PR["Pull Request"] --> App["GitHub App"]
+    App --> Scan["Secret Scan & Triage"]
+    Scan --> Engine["AI Review Engine"]
+    Engine --> Output["Scorecard & Inline Fixes"]
 ```
 
 When you open a PR, PatchPilot provides:
@@ -168,52 +91,52 @@ Have questions about a piece of code or want an alternative implementation? Ment
 
 Plug in any of the following providers using your personal API key:
 
-| Provider | Why Choose It | Recommended Models |
+| Provider | Highlights | Recommended Models |
 | :--- | :--- | :--- |
-| **Google Gemini** | Generous free tier, ultra-fast latency, massive context window | `gemini-2.5-flash`, `gemini-2.5-pro` |
-| **OpenAI** | Industry-standard reasoning and code synthesis | `gpt-4o`, `gpt-4o-mini`, `o3-mini` |
-| **Groq Cloud** | Near-instant inference speed (~500+ tokens/sec) | `llama-3.3-70b-versatile`, `qwen-2.5-coder-32b` |
-| **OpenRouter** | Access Claude 3.7 Sonnet, DeepSeek R1, and 100+ top models | `deepseek/deepseek-r1:free`, `meta-llama/llama-3.3-70b-instruct:free` |
-| **xAI Grok** | Cutting-edge code comprehension and reasoning | `grok-2-1212`, `grok-beta` |
-| **Ollama (Self-Hosted)** | 100% private and offline on your own GPU/workstation | `qwen2.5-coder:14b`, `deepseek-r1:14b` |
+| **Google Gemini** | Free tier, low latency, large context window | `gemini-2.5-flash`, `gemini-2.5-pro` |
+| **OpenAI** | General-purpose reasoning and code synthesis | `gpt-4o`, `gpt-4o-mini`, `o3-mini` |
+| **Groq Cloud** | High-throughput inference (~500+ tokens/sec) | `llama-3.3-70b-versatile`, `qwen-2.5-coder-32b` |
+| **OpenRouter** | Access Claude 3.7 Sonnet, DeepSeek R1, and 100+ models | `deepseek/deepseek-r1:free`, `meta-llama/llama-3.3-70b-instruct:free` |
+| **xAI Grok** | Code comprehension and reasoning | `grok-2-1212`, `grok-beta` |
+| **Ollama (Self-Hosted)** | Private, offline execution on local hardware | `qwen2.5-coder:14b`, `deepseek-r1:14b` |
 
 ---
 
 ### Official Free-Tier Models Catalog
 
-Zero-cost automated PR reviews with generous free quotas and 1-click dashboard presets:
+Zero-cost automated PR reviews using free-tier quotas and dashboard presets:
 
-| Provider | Model Identifier | Free Quota / Rate Limits | Get Free API Key |
+| Provider | Model Identifier | Free Quota / Rate Limits | API Key Source |
 | :--- | :--- | :--- | :--- |
 | **Google AI Studio** | `gemini-2.5-flash` | 15 RPM, 1,000,000 TPM, 1,500 RPD | [Google AI Studio](https://aistudio.google.com/app/apikey) |
 | **Google AI Studio** | `gemini-2.5-pro` | Deep reasoning, 2M context window | [Google AI Studio](https://aistudio.google.com/app/apikey) |
 | **Groq Cloud** | `llama-3.3-70b-versatile` | 30 RPM, 6,000 TPM, ~300+ tok/s | [Groq Console](https://console.groq.com/keys) |
-| **Groq Cloud** | `qwen-2.5-coder-32b` | Specialist coding architecture | [Groq Console](https://console.groq.com/keys) |
-| **OpenRouter** | `deepseek/deepseek-r1:free` | 100% free community reasoning | [OpenRouter](https://openrouter.ai/keys) |
-| **OpenRouter** | `meta-llama/llama-3.3-70b-instruct:free` | Flagship open weights | [OpenRouter](https://openrouter.ai/keys) |
+| **Groq Cloud** | `qwen-2.5-coder-32b` | Code-focused model | [Groq Console](https://console.groq.com/keys) |
+| **OpenRouter** | `deepseek/deepseek-r1:free` | Free community reasoning tier | [OpenRouter](https://openrouter.ai/keys) |
+| **OpenRouter** | `meta-llama/llama-3.3-70b-instruct:free` | Open-weight instruction model | [OpenRouter](https://openrouter.ai/keys) |
 | **Ollama** | `qwen2.5-coder:14b` | Unlimited local self-hosted | [Ollama Download](https://ollama.com) |
 
 ---
 
 ### Sequential Multi-Key Failover Pipeline
 
-Never let a rate limit or upstream outage block your PR reviews:
+Automatic fallback across configured providers:
 
-1. **Persistent Key Visibility**: View saved keys at any time via safe masked previews (`gsk_9x••••••••a81b` or `ol••••••••` for local endpoints). Plaintext secrets are never stored unencrypted.
-2. **Automatic Sequential Failover**: When your primary provider hits HTTP `401`, `402` (free quota exhausted), `403`, `404`, `429` (rate limit), `500/502/503/529`, or a network timeout, PatchPilot immediately tries your secondary and tertiary fallbacks in order.
-3. **Sanitized PR Alerts**: If a fallback is used, the PR summary card alerts the team with a sanitized badge (e.g. `⚡ Failover Alert: Primary LLM returned Rate limit exceeded (429). Review successfully completed via fallback: Groq (llama-3.3-70b-versatile)`) without exposing raw request URLs or credentials.
-4. **1-Click Promote-to-Primary**: Instantly swap any fallback to primary with a single click. The previous primary is automatically demoted into your fallback inventory.
+1. **Persistent Key Visibility**: View saved keys via masked previews (`gsk_9x••••••••a81b` or `ol••••••••` for local endpoints). Plaintext secrets are never stored unencrypted.
+2. **Automatic Sequential Failover**: When the primary provider hits HTTP `401`, `402` (free quota exhausted), `403`, `404`, `429` (rate limit), `500/502/503/529`, or a network timeout, PatchPilot tries secondary and tertiary fallbacks in order.
+3. **Sanitized PR Alerts**: When a fallback is used, the PR summary card notes the failover event (e.g. `⚡ Failover Alert: Primary LLM returned Rate limit exceeded (429). Review successfully completed via fallback: Groq (llama-3.3-70b-versatile)`) without exposing raw request URLs or credentials.
+4. **1-Click Promote-to-Primary**: Swap any fallback to primary in the dashboard; the previous primary moves to the fallback list.
 
 ---
 
 ## Privacy & Security
 
-Your code and API credentials deserve complete privacy:
+Security and data handling:
 
-- 🔒 **AES-256-GCM Encryption**: Credentials are encrypted at rest using individual 12-byte initialization vectors (nonces) and a 256-bit master key.
-- 🚫 **Zero Plaintext Exposure**: Plaintext API keys are never stored in databases, never rendered back to user browsers, and never output in server logs.
-- 👥 **Strict Per-User Isolation**: Vault configurations are strictly bound to your authenticated GitHub account. No other user or repository can use or see your credentials.
-- 📦 **No Data Harvesting**: Your source code is never used to train machine learning models. Diffs are processed strictly in ephemeral memory during review generation.
+- **AES-256-GCM Encryption**: Credentials are encrypted at rest using individual 12-byte initialization vectors (nonces) and a 256-bit master key.
+- **Zero Plaintext Exposure**: Plaintext API keys are never stored in databases, rendered back to browsers, or written to server logs.
+- **Strict Per-User Isolation**: Vault configurations are bound to your authenticated GitHub account. No other user or repository can access your credentials.
+- **Ephemeral Diff Processing**: Source code is never used to train models. Diffs are processed in memory during review generation.
 
 ---
 
@@ -230,8 +153,4 @@ Your code and API credentials deserve complete privacy:
 
 ## License
 
-Licensed under the **[MIT License](LICENSE)** — you are free to use, modify, distribute, and self-host PatchPilot for personal or commercial use provided the original copyright and license notice are retained.
-
-<p align="center">
-  Crafted with care by <a href="https://github.com/89Aman"><strong>89Aman</strong></a> for developers and open-source teams ❤️
-</p>
+Licensed under the **[MIT License](LICENSE)**.
