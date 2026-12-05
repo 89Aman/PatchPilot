@@ -53,6 +53,92 @@ def test_secret_scanner_detection():
         assert "*" in f.matched_text_masked
 
 
+def test_security_module_diff_does_not_self_trigger_scanner():
+    """Ensure app/security.py contains no literal fixture secrets that trigger self-scans."""
+    from pathlib import Path
+
+    lines = Path("app/security.py").read_text(encoding="utf-8").splitlines()
+    diff = (
+        "diff --git a/app/security.py b/app/security.py\n"
+        "--- /dev/null\n"
+        "+++ b/app/security.py\n"
+        f"@@ -0,0 +1,{len(lines)} @@\n"
+        + "\n".join(f"+{line}" for line in lines)
+    )
+    assert scan_diff_for_secrets(diff) == []
+
+
+def test_prompt_privacy_exemption_only_allows_synthetic_fixtures():
+    """Verify tests/test_prompt_privacy.py stays clean while real RSA keys in that path still fail."""
+    from pathlib import Path
+
+    privacy_lines = Path("tests/test_prompt_privacy.py").read_text(encoding="utf-8").splitlines()
+    privacy_diff = (
+        "diff --git a/tests/test_prompt_privacy.py b/tests/test_prompt_privacy.py\n"
+        "--- /dev/null\n"
+        "+++ b/tests/test_prompt_privacy.py\n"
+        f"@@ -0,0 +1,{len(privacy_lines)} @@\n"
+        + "\n".join(f"+{line}" for line in privacy_lines)
+    )
+    assert scan_diff_for_secrets(privacy_diff) == []
+
+    pem_header = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    pem_footer = "-----END " + "RSA PRIVATE KEY-----"
+    pem_body = "MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu"
+    leaked_in_test_diff = (
+        "+++ b/tests/test_prompt_privacy.py\n"
+        "@@ -1,0 +1,4 @@\n"
+        f"+{pem_header}\n"
+        f"+{pem_body}\n"
+        f"+{pem_body}\n"
+        f"+{pem_footer}\n"
+    )
+    findings = scan_diff_for_secrets(leaked_in_test_diff)
+    assert len(findings) == 1
+    assert findings[0].secret_type == "Private Encryption Key"
+    assert findings[0].severity == "CRITICAL"
+
+
+@pytest.mark.parametrize("fmt", ["multiline", "single_line", "concatenated"])
+def test_complete_private_key_is_critical_and_blocks_review(fmt):
+    """Complete PEM blocks must remain CRITICAL and BLOCK, unlike standalone headers."""
+    from app.review_format import finalize_review, render_review
+
+    pem_header = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    pem_footer = "-----END " + "RSA PRIVATE KEY-----"
+    pem_body = "MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu"
+    if fmt == "single_line":
+        added = f'+PRIVATE_KEY = "{pem_header}\\n{pem_body}\\n{pem_footer}"\n'
+    elif fmt == "concatenated":
+        added = f'+    "{pem_header}\\n"\n+    "{pem_body}\\n"\n+    "{pem_footer}\\n"\n'
+    else:
+        added = f"+{pem_header}\n+{pem_body}\n+{pem_footer}\n"
+    diff = f"+++ b/app/key.pem\n@@ -0,0 +1,3 @@\n{added}"
+    findings = scan_diff_for_secrets(diff)
+    assert len(findings) == 1
+    assert findings[0].severity == "CRITICAL"
+
+    review = finalize_review({
+        "verdict": "PASS",
+        "summary": "Added key configuration.",
+        "findings": [{
+            "file": findings[0].file_path,
+            "line": findings[0].line_number,
+            "severity": "bug",
+            "title": f"Secret Leak Detected: {findings[0].secret_type}",
+            "source": "scanner",
+            "confidence": findings[0].severity,
+            "explanation": "Rotate exposed key immediately.",
+        }],
+    })
+    assert review["verdict"] == "BLOCK"
+    assert review["findings"][0]["severity"] == "bug"
+    assert "Rotate exposed key immediately." in review["findings"][0]["explanation"]
+    rendered = render_review({**review, "commit_sha": "abcdef123456"})
+    assert "`BLOCK`" in rendered
+    assert "Potential private-key pattern" not in rendered
+
+
 def test_secret_scanner_ignores_placeholders():
     """Verify scanner ignores common placeholder/dummy strings."""
     diff_with_dummy = """diff --git a/docs/README.md b/docs/README.md

@@ -27,6 +27,24 @@ def diagram(value):
     return f'```mermaid\n{value}\n```'
 
 
+_SUMMARY_DISCLOSURES = (
+    'Redacted locations were excluded from source-dependent analysis.',
+    'Some findings remain unverified because their locations were not in the reviewed evidence.',
+    'Review coverage is limited; omitted code was not analyzed.',
+)
+
+
+def _shorten_summary(raw_summary):
+    text = (raw_summary or '').strip()
+    preserved = []
+    for disclosure in _SUMMARY_DISCLOSURES:
+        if disclosure in text:
+            preserved.append(disclosure)
+            text = text.replace(disclosure, ' ')
+    prose = [s for s in re.split(r'(?<=[.!?])\s+', ' '.join(text.split())) if s][:3]
+    return ' '.join(prose + preserved)
+
+
 def render_review(data):
     seen = set()
     findings = []
@@ -49,7 +67,7 @@ def render_review(data):
         verdict = 'WARN'
     elif findings and verdict == 'PASS':
         verdict = 'WARN'
-    summary = ' '.join(re.split(r'(?<=[.!?])\s+', data['summary'].strip())[:3])
+    summary = _shorten_summary(data.get('summary', ''))
     parts = ['<!-- patchpilot-ai-review -->', '## PatchPilot AI PR Review',
              f"**Requested by:** @{data.get('requested_by') or 'maintainer'} · **Verdict:** `{verdict}` · **Commit:** `{data['commit_sha'][:7]}`",
              f"**Verification:** `{data.get('verification_status') or 'Not reported'}`. Scanner detections are separate from LLM verification.",

@@ -78,25 +78,41 @@ def visible_lines(text: str) -> dict[str, set[int]]:
 
 
 def _excerpt_file_lines_safely(lines: list[str], budget_chars: int) -> str:
-    """Keep the file heading and complete head/tail lines within an exact budget."""
+    """Keep the file heading and complete head/tail lines within an exact budget, marking the omitted gap inline."""
     if len("\n".join(lines)) <= budget_chars:
         return "\n".join(lines)
     notice = "[Coverage limited: lines omitted]"
     if budget_chars < len(notice):
         return ""
-    selected: dict[int, str] = {}
     remaining = budget_chars - len(notice)
-    # Alternate from both ends, skipping oversized lines rather than stopping.
-    order = []
-    for i in range((len(lines) + 1) // 2):
-        order.append(i)
-        if len(lines) - 1 - i != i:
-            order.append(len(lines) - 1 - i)
-    for i in order:
-        if len(lines[i]) + 1 <= remaining:
-            selected[i] = lines[i]
-            remaining -= len(lines[i]) + 1
-    return "\n".join([selected[i] for i in sorted(selected)] + [notice])
+    head: list[int] = []
+    tail: list[int] = []
+    lo, hi = 0, len(lines) - 1
+    head_open = True
+    tail_open = True
+    while lo <= hi and (head_open or tail_open):
+        if head_open:
+            if len(lines[lo]) + 1 <= remaining:
+                head.append(lo)
+                remaining -= len(lines[lo]) + 1
+                lo += 1
+            else:
+                head_open = False
+        if lo <= hi and tail_open:
+            if len(lines[hi]) + 1 <= remaining:
+                tail.append(hi)
+                remaining -= len(lines[hi]) + 1
+                hi -= 1
+            else:
+                tail_open = False
+    tail.reverse()
+    head_lines = [lines[i] for i in head]
+    tail_lines = [lines[i] for i in tail]
+    if head_lines and tail_lines:
+        return "\n".join(head_lines + [notice] + tail_lines)
+    if tail_lines:
+        return "\n".join([notice] + tail_lines)
+    return "\n".join(head_lines + [notice])
 
 
 def annotate_diff(raw_diff: str, max_chars: int = 32_000) -> tuple[str, dict[str, set[int]]]:
@@ -499,6 +515,7 @@ async def _verify_findings_with_llm(
     verify_system_prompt = (
         "You are PatchPilot Verification Engine, a strict second-pass code review fact-checker.\n"
         "Redaction placeholders are transport substitutions, never original source. Do not infer bugs from them.\n"
+        "Markers like '[Coverage limited: ...]' indicate omitted diff lines; reject findings claiming a variable or import is undefined when earlier lines in the scope were omitted.\n"
         "Your job is to verify each candidate finding against the annotated diff and eliminate any false positives.\n\n"
         "Verification Rules:\n"
         "1. Check whether the reported issue is genuinely present in the added (`+`) or modified lines of the diff.\n"
@@ -638,7 +655,7 @@ async def run_pr_review(
         "1. 'line' MUST match an [L<num>] line in the file diff.\n"
         "2. Do not comment on deleted lines.\n"
         "3. Do NOT use any emojis anywhere in your output (no emojis in summary, impact, title, explanation, or agent_prompt).\n"
-        "4. Never report '[... Middle lines of file diff omitted ...]' as truncated code; those markers only indicate prompt budgeting.\n"
+        "4. Never report '[Coverage limited: ...]' or '[... Middle lines of file diff omitted ...]' as truncated code or assume symbols initialized in omitted lines are undefined; those markers only indicate prompt budgeting.\n"
         "5. If no issues exist, 'findings' must be [] and 'verdict' must be 'PASS'."
     )
 
