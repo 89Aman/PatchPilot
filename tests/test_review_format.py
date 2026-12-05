@@ -1,5 +1,6 @@
 from app.github_auth import strip_emojis
-from app.review_format import diagram, details, cell
+from app.llm import _excerpt_file_lines_safely
+from app.review_format import cell, details, diagram, render_review
 
 def test_markdown_boundaries():
     value='| Bugs | 1 |\n\n### Findings'
@@ -13,3 +14,36 @@ def test_diagram_fences():
     assert 'unavailable' in diagram('pie\n title Unsupported')
     assert 'unavailable' in diagram('')
     assert cell('a|b\nc')=='a&#124;b c'
+
+
+def test_render_review_preserves_disclosures_after_summary_truncation():
+    summary = (
+        "First sentence explains the change. "
+        "Second sentence covers worker wakeups. "
+        "Third sentence notes validation hints. "
+        "Fourth sentence is extra detail that gets shortened. "
+        "Redacted locations were excluded from source-dependent analysis. "
+        "Review coverage is limited; omitted code was not analyzed."
+    )
+    rendered = render_review({
+        "verdict": "WARN",
+        "commit_sha": "08996e6d51d3",
+        "summary": summary,
+        "findings": [],
+    })
+    assert "First sentence explains the change." in rendered
+    assert "Third sentence notes validation hints." in rendered
+    assert "Fourth sentence is extra detail" not in rendered
+    assert "Redacted locations were excluded from source-dependent analysis." in rendered
+    assert "Review coverage is limited; omitted code was not analyzed." in rendered
+
+
+def test_excerpt_places_omission_notice_at_middle_gap():
+    lines = [f"[L{i}] +line_{i} = {'x' * 30}" for i in range(1, 41)]
+    excerpt = _excerpt_file_lines_safely(lines, budget_chars=450)
+    out_lines = excerpt.splitlines()
+    assert len(excerpt) <= 450
+    notice_idx = out_lines.index("[Coverage limited: lines omitted]")
+    assert 0 < notice_idx < len(out_lines) - 1
+    assert out_lines[0].startswith("[L1] ")
+    assert out_lines[-1].startswith("[L40] ")

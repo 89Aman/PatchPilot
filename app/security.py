@@ -40,10 +40,52 @@ def mask_secret(secret: str) -> str:
     return f"{s[:prefix_len]}{masked_middle}{s[-suffix_len:]}"
 
 
-FIXTURE_HASHES = {
-    hashlib.sha256(value.encode()).hexdigest()
-    for value in ("AKIA1234567890ABCDEF", "-----BEGIN RSA PRIVATE KEY-----")
+# SHA-256 digests of exact synthetic test lines in tests/test_prompt_privacy.py
+FIXTURE_LINE_HASHES = {
+    "e55557d490530e50de80ab2e604477c9f038e3bd47f153e82895fcc532bbbc4c",
+    "9fb1cb6331440711221982729d0e6d2a3e5113cf910eb1b7a835089542be325f",
 }
+
+_PRIVATE_KEY_END_RE = re.compile(r"-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")
+
+
+def _has_private_key_material(raw_lines: list[str], line_idx: int, header_end: int) -> bool:
+    """Return True when a PEM header is accompanied by base64 private-key material."""
+    tail = raw_lines[line_idx][1:][header_end:]
+    expanded_tail = tail.replace("\\r\\n", "\n").replace("\\n", "\n")
+    stripped_tail = expanded_tail.strip()
+    if "\n" not in expanded_tail and stripped_tail[:1] in ('"', "'") and not stripped_tail.startswith(('"""', "'''")):
+        return False
+
+    chunks = [expanded_tail]
+    has_end = bool(_PRIVATE_KEY_END_RE.search(expanded_tail))
+    if not has_end:
+        for next_line in raw_lines[line_idx + 1 : line_idx + 128]:
+            if next_line.startswith(("diff --git ", "+++ ", "--- a/", "@@ ")):
+                break
+            if next_line.startswith("-"):
+                continue
+            content = next_line[1:] if next_line.startswith(("+", " ")) else next_line
+            chunks.append(content)
+            if _PRIVATE_KEY_END_RE.search(content):
+                has_end = True
+                break
+
+    block = "\n".join(chunks).replace("\\r\\n", "\n").replace("\\n", "\n")
+    end_match = _PRIVATE_KEY_END_RE.search(block)
+    if end_match:
+        block = block[: end_match.start()]
+
+    b64_chars = 0
+    for candidate in block.splitlines():
+        cleaned = candidate.strip().strip("\"'`,;\\")
+        if not cleaned or ":" in cleaned:
+            continue
+        if re.fullmatch(r"[A-Za-z0-9+/=]{16,}", cleaned):
+            b64_chars += len(cleaned)
+        elif not has_end:
+            break
+    return b64_chars >= 32
 
 
 def scan_diff_for_secrets(raw_diff: str) -> list[SecretFinding]:
@@ -53,8 +95,9 @@ def scan_diff_for_secrets(raw_diff: str) -> list[SecretFinding]:
     current_line = 0
 
     hunk_regex = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+    raw_lines = raw_diff.splitlines()
 
-    for line in raw_diff.splitlines():
+    for idx, line in enumerate(raw_lines):
         # Track active target file
         if line.startswith("+++ b/"):
             current_file = line[6:].strip()
@@ -76,27 +119,32 @@ def scan_diff_for_secrets(raw_diff: str) -> list[SecretFinding]:
         if line.startswith("+") and not line.startswith("+++"):
             current_line += 1
             code_line = line[1:]
+            stripped_line = code_line.strip()
 
-            # Exclude obvious documentation / dummy tests / examples
-            lower_line = code_line.lower()
-
+            if (
+                current_file == "tests/test_prompt_privacy.py"
+                and hashlib.sha256(stripped_line.encode()).hexdigest() in FIXTURE_LINE_HASHES
+            ):
+                continue
 
             for secret_name, pattern in SECRET_PATTERNS:
                 match = pattern.search(code_line)
                 if match:
                     raw_secret = match.group(0)
-                    fixture = current_file == "tests/test_prompt_privacy.py" and hashlib.sha256(raw_secret.encode()).hexdigest() in FIXTURE_HASHES
-                    if fixture:
-                        continue
                     masked = mask_secret(raw_secret)
+                    severity = "CRITICAL"
+                    if secret_name == "Private Encryption Key" and not _has_private_key_material(
+                        raw_lines, idx, match.end()
+                    ):
+                        severity = "POTENTIAL"
                     findings.append(
                         SecretFinding(
                             secret_type=secret_name,
                             file_path=current_file,
                             line_number=current_line,
                             matched_text_masked=masked,
-                            raw_snippet=code_line.strip(),
-                            severity="POTENTIAL" if secret_name == "Private Encryption Key" else "CRITICAL",
+                            raw_snippet=stripped_line,
+                            severity=severity,
                         )
                     )
         elif not line.startswith("-"):
