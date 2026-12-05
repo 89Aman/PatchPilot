@@ -96,16 +96,12 @@ def _excerpt_file_lines_safely(lines: list[str], budget_chars: int) -> str:
                 head.append(lo)
                 remaining -= len(lines[lo]) + 1
                 lo += 1
-            elif not head:
-                lo += 1
             else:
                 head_open = False
         if lo <= hi and tail_open:
             if len(lines[hi]) + 1 <= remaining:
                 tail.append(hi)
                 remaining -= len(lines[hi]) + 1
-                hi -= 1
-            elif not tail:
                 hi -= 1
             else:
                 tail_open = False

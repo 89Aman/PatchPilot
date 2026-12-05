@@ -47,3 +47,11 @@ def test_excerpt_places_omission_notice_at_middle_gap():
     assert 0 < notice_idx < len(out_lines) - 1
     assert out_lines[0].startswith("[L1] ")
     assert out_lines[-1].startswith("[L40] ")
+
+
+def test_excerpt_oversized_edge_line_marks_omitted_boundary():
+    leading = _excerpt_file_lines_safely(["X" * 45, "short_line_1", "short_line_2"], budget_chars=65)
+    assert leading == "[Coverage limited: lines omitted]\nshort_line_1\nshort_line_2"
+
+    trailing = _excerpt_file_lines_safely(["short_line_1", "short_line_2", "X" * 45], budget_chars=65)
+    assert trailing == "short_line_1\nshort_line_2\n[Coverage limited: lines omitted]"
