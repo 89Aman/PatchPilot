@@ -22,7 +22,10 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("AWS Access Key ID", re.compile(r"\b(?:AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}\b")),
     ("GitHub Personal Access Token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[a-zA-Z0-9]{36,255}\b")),
     ("GitHub Fine-Grained Token", re.compile(r"\bgithub_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59}\b")),
-    ("OpenAI API Key", re.compile(r"\bsk-(?:proj-|admin-|svcacct-)?[a-zA-Z0-9_\-]{32,128}\b")),
+    # sk-ant- is Anthropic's prefix; without the lookahead an Anthropic key also matched as OpenAI.
+    ("OpenAI API Key", re.compile(r"\bsk-(?!ant-)(?:proj-|admin-|svcacct-)?[a-zA-Z0-9_\-]{32,128}\b")),
+    ("Anthropic API Key", re.compile(r"\bsk-ant-api03-[a-zA-Z0-9_\-]{32,128}\b")),
+    ("Stripe Live Secret Key", re.compile(r"\bsk_live_[0-9a-zA-Z]{24,99}\b")),
     ("Google Cloud API Key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
     ("Slack API Token", re.compile(r"\bxox[baprs]-[0-9a-zA-Z]{10,48}\b")),
     ("Private Encryption Key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")),

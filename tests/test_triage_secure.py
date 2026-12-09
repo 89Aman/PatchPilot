@@ -153,6 +153,52 @@ def test_secret_scanner_ignores_placeholders():
     assert len(findings) == 0
 
 
+# Built at runtime so this file holds no literal key for the self-scan or for secret scanners.
+ANTHROPIC_KEY = "sk-ant-" + "api03-" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGh"
+STRIPE_LIVE_KEY = "sk_" + "live_" + "51AbCdEfGhIjKlMnOpQrStUv0123"
+
+
+def _diff(*lines: str) -> str:
+    body = "\n".join(lines)
+    return f"diff --git a/app/keys.py b/app/keys.py\n--- a/app/keys.py\n+++ b/app/keys.py\n@@ -1,2 +1,2 @@\n{body}\n"
+
+
+@pytest.mark.parametrize(
+    ("key", "secret_type", "redaction"),
+    [
+        (ANTHROPIC_KEY, "Anthropic API Key", "[REDACTED_ANTHROPIC_API_KEY]"),
+        (STRIPE_LIVE_KEY, "Stripe Live Secret Key", "[REDACTED_STRIPE_LIVE_SECRET_KEY]"),
+    ],
+)
+def test_new_key_formats_on_added_lines_are_found_once_and_redacted(key, secret_type, redaction):
+    diff = _diff(f'+API_KEY = "{key}"')
+    findings = scan_diff_for_secrets(diff)
+    assert [f.secret_type for f in findings] == [secret_type]
+    assert key not in findings[0].matched_text_masked and "*" in findings[0].matched_text_masked
+    sanitized = sanitize_diff_text(diff, findings)
+    assert key not in sanitized
+    assert redaction in sanitized
+
+
+@pytest.mark.parametrize("key", [ANTHROPIC_KEY, STRIPE_LIVE_KEY])
+def test_new_key_formats_on_removed_lines_are_not_findings_but_are_redacted(key):
+    diff = _diff(f'-API_KEY = "{key}"', '+API_KEY = os.environ["API_KEY"]')
+    assert scan_diff_for_secrets(diff) == []
+    assert key not in sanitize_diff_text(diff)
+
+
+def test_anthropic_key_is_not_also_reported_as_openai():
+    findings = scan_diff_for_secrets(_diff(f'+KEY = "{ANTHROPIC_KEY}"'))
+    assert "OpenAI API Key" not in {f.secret_type for f in findings}
+    openai = "sk-" + "proj-" + "1234567890abcdefghijklmnopqrstuvwxyz12"
+    assert [f.secret_type for f in scan_diff_for_secrets(_diff(f'+KEY = "{openai}"'))] == ["OpenAI API Key"]
+
+
+def test_stripe_test_keys_and_short_lookalikes_are_not_flagged():
+    diff = _diff('+STRIPE = "sk_' + 'test_51AbCdEfGhIjKlMnOpQrStUv0123"', '+NOTE = "sk_live_short"')
+    assert scan_diff_for_secrets(diff) == []
+
+
 def test_diff_sanitizer():
     """Verify that sensitive secrets are sanitized before external model transmission."""
     diff_text = 'KEY = "AKIA1234567890ABCDEF"'
