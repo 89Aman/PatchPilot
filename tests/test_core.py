@@ -9,6 +9,7 @@ from app.crypto import decrypt_secret, encrypt_secret
 from app.github_auth import (
     build_review_summary_card,
     create_session_jwt,
+    fetch_user_installations_and_repos,
     get_oauth_authorize_url,
     verify_session_jwt,
     verify_webhook_signature,
@@ -664,3 +665,48 @@ async def test_legal_routes():
 
 
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_status", [200, 503])
+async def test_user_repos_pagination(second_status):
+    pages = []
+
+    def respond(request):
+        page = int(request.url.params.get("page", "1"))
+        pages.append(page)
+        if page == 1:
+            return httpx.Response(
+                200,
+                json=[{"full_name": "org/first"}],
+                headers={"Link": '<https://api.github.com/user/repos?page=2>; rel="next"'},
+            )
+        assert page == 2
+        return httpx.Response(
+            second_status,
+            json=[{"full_name": "Org/First"}, {"full_name": "org/second"}],
+            headers={"Link": '<https://api.github.com/user/repos?page=1>; rel="prev"'},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        repos = await fetch_user_installations_and_repos("test", client)
+        assert not client.is_closed
+
+    assert pages == [1, 2]
+    expected = ["org/first", "org/second"] if second_status == 200 else ["org/first"]
+    assert [repo["full_name"] for repo in repos] == expected
+
+
+@pytest.mark.asyncio
+async def test_user_repos_bounds_repeated_next_links():
+    def respond(request):
+        page = int(request.url.params["page"])
+        return httpx.Response(
+            200,
+            json=[{"full_name": f"org/repo-{page}"}],
+            headers={"Link": f'<https://api.github.com/user/repos?page={page + 1}>; rel="next"'},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        repos = await fetch_user_installations_and_repos("test", client)
+    assert len(repos) == 10

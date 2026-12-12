@@ -859,8 +859,8 @@ async def fetch_user_installations_and_repos(
     user_token: str,
     client: httpx.AsyncClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch repositories scoped to the user or where the GitHub App is installed."""
-    url = "https://api.github.com/user/repos?per_page=50&sort=updated"
+    """List the user's OAuth-visible repositories in update order."""
+    url = "https://api.github.com/user/repos"
     headers = {
         "Authorization": f"Bearer {user_token}",
         "Accept": "application/vnd.github+json",
@@ -872,29 +872,35 @@ async def fetch_user_installations_and_repos(
         client = httpx.AsyncClient(timeout=30.0)
         close_client = True
 
+    repos: dict[str, dict[str, Any]] = {}
     try:
-        response = await client.get(url, headers=headers)
-        if response.status_code != 200:
-            logger.warning("Could not list user repos: %s", response.text)
-            return []
-        repos = response.json()
-        return [
-            {
-                "full_name": r.get("full_name"),
-                "name": r.get("name"),
-                "owner": r.get("owner", {}).get("login"),
-                "private": r.get("private", False),
-                "html_url": r.get("html_url"),
-                "description": r.get("description"),
-            }
-            for r in repos
-        ]
+        # Bound dashboard work even if GitHub keeps returning a next link.
+        for page in range(1, 11):
+            params = {"per_page": 100, "sort": "updated", "page": page}
+            response = await client.get(url, headers=headers, params=params)
+            if response.status_code != 200:
+                logger.warning("Could not list user repos on page %d: %s", page, response.status_code)
+                break
+            for repo in response.json():
+                full_name = repo.get("full_name")
+                if not full_name or full_name.lower() in repos:
+                    continue
+                repos[full_name.lower()] = {
+                    "full_name": full_name,
+                    "name": repo.get("name"),
+                    "owner": repo.get("owner", {}).get("login"),
+                    "private": repo.get("private", False),
+                    "html_url": repo.get("html_url"),
+                    "description": repo.get("description"),
+                }
+            if "next" not in response.links:
+                break
     except Exception as exc:
         logger.warning("Error fetching user repos: %s", exc)
-        return []
     finally:
         if close_client:
             await client.aclose()
+    return list(repos.values())
 
 
 def create_session_jwt(user_data: dict[str, Any]) -> str:
