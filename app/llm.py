@@ -4,6 +4,7 @@ import os
 import re
 from typing import Any
 import httpx
+from app.config import get_settings
 from app.crypto import decrypt_secret
 from app.db import VaultConfig
 from app.github_auth import strip_emojis
@@ -115,9 +116,15 @@ def _excerpt_file_lines_safely(lines: list[str], budget_chars: int) -> str:
     return "\n".join(head_lines + [notice])
 
 
-def annotate_diff(raw_diff: str, max_chars: int = 32_000) -> tuple[str, dict[str, set[int]]]:
-    """Parse unified diff, exclude noise files, annotate right-side line numbers, and budget across all files without mid-line cuts."""
+def annotate_diff(raw_diff: str, max_chars: int | None = None) -> tuple[str, dict[str, set[int]]]:
+    """Parse unified diff, exclude noise files, annotate right-side line numbers, and budget across all files without mid-line cuts.
+
+    When ``max_chars`` is not given, the budget comes from the
+    ``MAX_DIFF_CHARS`` setting so operators can tune it per model.
+    """
     raw_diff = sanitize_diff_text(raw_diff)
+    if max_chars is None:
+        max_chars = get_settings().MAX_DIFF_CHARS
     valid_lines: dict[str, set[int]] = {}
     file_blocks: list[tuple[str | None, bool, list[str]]] = []
 
@@ -464,7 +471,15 @@ async def test_llm_connection(
             await client.aclose()
 
 
-MAX_PROMPT_CHARS = 48_000
+# Allowance on top of MAX_DIFF_CHARS for prompts, PR metadata, and findings,
+# so the default total prompt limit stays 32000 + 16000 = 48000 characters
+# while larger configured diff budgets still work on both review passes.
+PROMPT_OVERHEAD_CHARS = 16_000
+
+
+def max_prompt_chars() -> int:
+    """Total prompt character limit derived from the configured diff budget."""
+    return get_settings().MAX_DIFF_CHARS + PROMPT_OVERHEAD_CHARS
 
 
 def validate_findings(findings: Any) -> list[dict[str, Any]]:
@@ -552,7 +567,7 @@ async def _verify_findings_with_llm(
         ],
     }
 
-    if sum(len(message["content"]) for message in payload["messages"]) > MAX_PROMPT_CHARS:
+    if sum(len(message["content"]) for message in payload["messages"]) > max_prompt_chars():
         raise ValueError("Verifier prompt exceeds budget; review is inconclusive")
 
     try:
@@ -602,7 +617,7 @@ async def run_pr_review(
         match = re.match(r"\[L(\d+)\]", raw_line)
         if match and sanitize_diff_text(raw_line) != raw_line:
             redacted_locations.add((active_file, int(match.group(1))))
-    annotated_diff = budget_text(sanitize_diff_text(annotated_diff), 32000)
+    annotated_diff = budget_text(sanitize_diff_text(annotated_diff), get_settings().MAX_DIFF_CHARS)
     if valid_lines is not None:
         shown = visible_lines(annotated_diff)
         valid_lines = {path: lines & shown.get(path, set()) for path, lines in valid_lines.items()}
@@ -885,7 +900,11 @@ async def run_interactive_command(
     changed_files: list[str] = []
     existing_test_files: list[str] = []
     if not diff_hunk and pr_diff:
-        annotated_context, valid_map = annotate_diff(pr_diff, max_chars=44_000)
+        # Interactive context may use the diff budget plus half the prompt
+        # overhead; the other half is reserved for the system prompt below.
+        annotated_context, valid_map = annotate_diff(
+            pr_diff, max_chars=get_settings().MAX_DIFF_CHARS + PROMPT_OVERHEAD_CHARS // 2
+        )
         changed_files = list(valid_map.keys())
         existing_test_files = [f for f in changed_files if "test" in f.lower()]
 
@@ -1010,8 +1029,8 @@ async def run_interactive_command(
                 "model": cand["model"],
                 "temperature": 0.1,
                 "messages": [
-                    {"role": "system", "content": budget_text(sanitize_diff_text(system_prompt), 8000)},
-                    {"role": "user", "content": budget_text(sanitize_diff_text("\n\n".join(context_parts)), 40000)},
+                    {"role": "system", "content": budget_text(sanitize_diff_text(system_prompt), PROMPT_OVERHEAD_CHARS // 2)},
+                    {"role": "user", "content": budget_text(sanitize_diff_text("\n\n".join(context_parts)), get_settings().MAX_DIFF_CHARS + PROMPT_OVERHEAD_CHARS // 2)},
                 ],
             }
             try:

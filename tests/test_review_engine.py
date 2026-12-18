@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
+from pydantic import ValidationError
+
+from app.config import Settings
+from app.db import VaultConfig
 from app.github_auth import (
     build_loading_review_card,
     build_review_summary_card,
@@ -14,7 +20,7 @@ from app.github_auth import (
     strip_emojis,
     update_pr_review_card,
 )
-from app.llm import annotate_diff, extract_json_payload
+from app.llm import annotate_diff, extract_json_payload, run_pr_review
 
 
 def test_build_loading_review_card_stages_and_no_emojis():
@@ -282,3 +288,69 @@ def test_check_response_status_groq_404():
 
     assert "does not exist" in str(exc_info.value)
     assert "llama-3.3-70b-versatile" in str(exc_info.value)
+
+
+def test_max_diff_chars_setting_default_and_validation(monkeypatch):
+    """MAX_DIFF_CHARS defaults to 32000 and rejects values below 1000."""
+    monkeypatch.delenv("MAX_DIFF_CHARS", raising=False)
+    assert Settings(_env_file=None).MAX_DIFF_CHARS == 32000
+    assert Settings(_env_file=None, MAX_DIFF_CHARS=60000).MAX_DIFF_CHARS == 60000
+    with pytest.raises(ValidationError, match="MAX_DIFF_CHARS must be at least 1000"):
+        Settings(_env_file=None, MAX_DIFF_CHARS=999)
+
+
+def test_annotate_diff_uses_configured_max_diff_chars(monkeypatch):
+    """annotate_diff truncates to the configured budget unless overridden."""
+    monkeypatch.setattr(
+        "app.llm.get_settings",
+        lambda: Settings(_env_file=None, MAX_DIFF_CHARS=1500),
+    )
+    large_diff = (
+        "diff --git a/file1.py b/file1.py\n"
+        "--- a/file1.py\n"
+        "+++ b/file1.py\n"
+        "@@ -1,2 +1,100 @@\n"
+        + "".join(f"+line_content_{i} = 'complete_statement_{i}'\n" for i in range(1, 101))
+    )
+
+    annotated, _valid = annotate_diff(large_diff)
+    assert len(annotated) <= 1500
+    assert "Coverage limited:" in annotated
+
+    # An explicit caller budget still wins over the configured default.
+    explicit, _valid = annotate_diff(large_diff, max_chars=2500)
+    assert 1500 < len(explicit) <= 2500
+
+
+async def test_two_pass_review_with_larger_max_diff_chars(monkeypatch):
+    """A MAX_DIFF_CHARS above 48000 raises the second-pass prompt limit too."""
+    monkeypatch.setattr(
+        "app.llm.get_settings",
+        lambda: Settings(_env_file=None, MAX_DIFF_CHARS=60000),
+    )
+    bodies = []
+    finding = {"file": "a.py", "line": 1, "severity": "risk", "title": "Verify this"}
+
+    def handle(request):
+        bodies.append(json.loads(request.content))
+        data = {"verdict": "WARN", "findings": [finding]} if len(bodies) == 1 else {"verified_findings": [finding]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(data)}}]})
+
+    diff = "--- a.py ---\n[L1] +x = 1\n" + "\n".join(f"[L{i}] +{'x' * 80}" for i in range(2, 1000))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        result = await run_pr_review(
+            VaultConfig(provider="ollama", model="local"),
+            "",
+            "",
+            diff,
+            valid_lines={"a.py": set(range(1, 1000))},
+            client=client,
+        )
+
+    assert len(bodies) == 2
+    sizes = [sum(len(m["content"]) for m in body["messages"]) for body in bodies]
+    # Both passes exceed the old fixed 48000 limit but stay within
+    # MAX_DIFF_CHARS + 16000, and the larger diff evidence is retained.
+    assert all(48000 < size <= 76000 for size in sizes)
+    assert "[L600]" in bodies[1]["messages"][1]["content"]
+    assert result["verification_status"].startswith("2-Pass")
