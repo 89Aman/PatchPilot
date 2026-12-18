@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     HOST: str = "0.0.0.0"
     PORT: int = 8080
 
+    # Maximum annotated-diff characters sent to the review model. The total
+    # prompt budget adds a fixed allowance on top of this for the system
+    # prompt, PR metadata, and (on the second pass) candidate findings.
+    MAX_DIFF_CHARS: int = 32000
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -83,6 +88,17 @@ class Settings(BaseSettings):
     @property
     def session_secret(self) -> str:
         return self.SESSION_SECRET or self.ADMIN_API_TOKEN or self.MASTER_ENCRYPTION_KEY[:32]
+
+    @property
+    def max_diff_chars(self) -> int:
+        return self.MAX_DIFF_CHARS
+
+    @field_validator("MAX_DIFF_CHARS")
+    @classmethod
+    def validate_max_diff_chars(cls, v: int) -> int:
+        if v < 1000:
+            raise ValueError("MAX_DIFF_CHARS must be at least 1000")
+        return v
 
     @field_validator("MASTER_ENCRYPTION_KEY")
     @classmethod

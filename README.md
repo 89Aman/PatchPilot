@@ -63,6 +63,8 @@ Clone, configure, and launch the full **PatchPilot** stack (FastAPI + PostgreSQL
 git clone https://github.com/89Aman/PatchPilot.git && cd PatchPilot && cp .env.example .env && docker compose up --build -d
 ```
 
+The annotated diff sent to the review model is budgeted by `MAX_DIFF_CHARS` in `.env` (default `32000`, minimum `1000`). Raise it for long-context models or lower it for small local models; the total prompt budget is `MAX_DIFF_CHARS` plus 16000 characters for prompts, PR metadata, and second-pass findings.
+
 Expected output from a healthy first run (or when running `uv run python examples/quickstart/demo_review.py`):
 
 ```text
